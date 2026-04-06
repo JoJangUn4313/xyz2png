@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="ko">
+
+<head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+   <title>XYZ to PNG 일괄 변환기</title>
+   <script src="https://cdnjs.cloudflare.com/ajax/libs/pako/2.1.0/pako.min.js"></script>
+   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+   <style>
+      body {
+         font-family: 'Pretendard', sans-serif;
+         background-color: #f8f9fa;
+         display: flex;
+         justify-content: center;
+         padding: 50px;
+         margin: 0;
+      }
+
+      .container {
+         background: white;
+         padding: 2rem;
+         border-radius: 16px;
+         box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
+         width: 100%;
+         max-width: 600px;
+         text-align: center;
+      }
+
+      h1 {
+         color: #1d1d1f;
+         margin-bottom: 1rem;
+      }
+
+      #drop-zone {
+         border: 2px dashed #007aff;
+         background: #f0f7ff;
+         padding: 40px;
+         border-radius: 12px;
+         cursor: pointer;
+         transition: 0.2s;
+         color: #007aff;
+         font-weight: bold;
+      }
+
+      #drop-zone:hover {
+         background: #e1efff;
+      }
+
+      .file-list {
+         margin-top: 20px;
+         text-align: left;
+         max-height: 300px;
+         overflow-y: auto;
+         border: 1px solid #eee;
+         border-radius: 8px;
+         padding: 10px;
+      }
+
+      .file-item {
+         display: flex;
+         justify-content: space-between;
+         align-items: center;
+         padding: 8px;
+         border-bottom: 1px solid #f1f1f1;
+         font-size: 14px;
+      }
+
+      .status-badge {
+         padding: 2px 8px;
+         border-radius: 4px;
+         font-size: 12px;
+      }
+
+      .status-ready {
+         background: #e3f2fd;
+         color: #1976d2;
+      }
+
+      .status-done {
+         background: #e8f5e9;
+         color: #2e7d32;
+      }
+
+      .controls {
+         margin-top: 20px;
+         display: flex;
+         gap: 10px;
+         justify-content: center;
+      }
+
+      button {
+         background: #007aff;
+         color: white;
+         border: none;
+         padding: 12px 24px;
+         border-radius: 8px;
+         cursor: pointer;
+         font-size: 15px;
+         font-weight: 600;
+      }
+
+      button:disabled {
+         background: #ccc;
+         cursor: not-allowed;
+      }
+
+      #zip-btn {
+         background: #34c759;
+      }
+   </style>
+</head>
+
+<body>
+
+   <div class="container">
+      <h1>XYZ 일괄 변환기</h1>
+      <div id="drop-zone">여러 개의 XYZ 파일을 여기에 드래그하세요</div>
+      <input type="file" id="file-input" hidden accept=".xyz" multiple>
+
+      <div class="file-list" id="file-list">
+         <div style="color: #999; text-align: center;">선택된 파일이 없습니다.</div>
+      </div>
+
+      <div class="controls">
+         <button id="start-btn" disabled>모두 변환하기</button>
+         <button id="zip-btn" disabled>ZIP으로 저장</button>
+      </div>
+   </div>
+
+   <script>
+      const dropZone = document.getElementById('drop-zone');
+      const fileInput = document.getElementById('file-input');
+      const fileListDiv = document.getElementById('file-list');
+      const startBtn = document.getElementById('start-btn');
+      const zipBtn = document.getElementById('zip-btn');
+
+      let filesToProcess = [];
+      let convertedResults = []; // {name, blob}
+
+      dropZone.onclick = () => fileInput.click();
+
+      fileInput.onchange = (e) => handleFiles(e.target.files);
+      dropZone.ondragover = (e) => { e.preventDefault(); dropZone.style.borderColor = '#0051a8'; };
+      dropZone.ondragleave = () => { dropZone.style.borderColor = '#007aff'; };
+      dropZone.ondrop = (e) => {
+         e.preventDefault();
+         handleFiles(e.dataTransfer.files);
+      };
+
+      function handleFiles (files) {
+         filesToProcess = Array.from(files).filter(f => f.name.endsWith('.xyz'));
+         if (filesToProcess.length === 0) return;
+
+         convertedResults = [];
+         zipBtn.disabled = true;
+         startBtn.disabled = false;
+
+         fileListDiv.innerHTML = '';
+         filesToProcess.forEach((file, index) => {
+            const item = document.createElement('div');
+            item.className = 'file-item';
+            item.innerHTML = `
+                <span>${file.name}</span>
+                <span class="status-badge status-ready" id="status-${index}">대기 중</span>
+            `;
+            fileListDiv.appendChild(item);
+         });
+      }
+
+      startBtn.onclick = async () => {
+         startBtn.disabled = true;
+         for (let i = 0; i < filesToProcess.length; i++) {
+            const file = filesToProcess[i];
+            const statusBadge = document.getElementById(`status-${i}`);
+            statusBadge.innerText = "변환 중...";
+
+            try {
+               const blob = await processXYZ(file);
+               convertedResults.push({ name: file.name.replace('.xyz', '.png'), blob: blob });
+               statusBadge.innerText = "완료";
+               statusBadge.className = "status-badge status-done";
+            } catch (err) {
+               statusBadge.innerText = "실패";
+               console.error(err);
+            }
+         }
+         zipBtn.disabled = false;
+      };
+
+      async function processXYZ (file) {
+         return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+               try {
+                  const buffer = new Uint8Array(e.target.result);
+                  const view = new DataView(buffer.buffer);
+
+                  if (String.fromCharCode(...buffer.slice(0, 4)) !== 'XYZ1') throw new Error("Invalid Format");
+
+                  const width = view.getUint16(4, true);
+                  const height = view.getUint16(6, true);
+                  const decompressed = pako.inflate(buffer.slice(8));
+
+                  const canvas = document.createElement('canvas');
+                  canvas.width = width;
+                  canvas.height = height;
+                  const ctx = canvas.getContext('2d');
+                  const imgData = ctx.createImageData(width, height);
+
+                  const palette = [];
+                  let offset = 0;
+                  for (let i = 0; i < 256; i++) {
+                     palette.push([decompressed[offset], decompressed[offset + 1], decompressed[offset + 2]]);
+                     offset += 3;
+                  }
+
+                  for (let i = 0; i < width * height; i++) {
+                     const color = palette[decompressed[offset + i]];
+                     const p = i * 4;
+                     imgData.data[p] = color[0];
+                     imgData.data[p + 1] = color[1];
+                     imgData.data[p + 2] = color[2];
+                     imgData.data[p + 3] = 255;
+                  }
+                  ctx.putImageData(imgData, 0, 0);
+                  canvas.toBlob(resolve, 'image/png');
+               } catch (err) { reject(err); }
+            };
+            reader.readAsArrayBuffer(file);
+         });
+      }
+
+      zipBtn.onclick = async () => {
+         const zip = new JSZip();
+         convertedResults.forEach(res => {
+            zip.file(res.name, res.blob);
+         });
+         const content = await zip.generateAsync({ type: "blob" });
+         const link = document.createElement('a');
+         link.href = URL.createObjectURL(content);
+         link.download = "converted_images.zip";
+         link.click();
+      };
+   </script>
+
+</body>
+
+</html>
